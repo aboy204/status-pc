@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Status PC Jink.Net</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #2b323e; }
+  body { font-family: Tahoma, "Segoe UI", Arial, sans-serif; padding: 8px; }
+  /* Tampil kartu saja: tanpa header, tanpa ringkasan, tanpa tulisan lain. */
+  #grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 8px;
+    max-width: 1366px;
+    margin: 0 auto;
+  }
+  .kartu {
+    position: relative;
+    height: 150px;
+    border-radius: 6px;
+    padding: 12px 14px;
+    color: #f2f5f8;
+    background: #3a434f;
+    overflow: hidden;
+  }
+  .kartu .pc { font-size: 16px; }
+  .kartu .ket { font-size: 14px; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kartu .sisa { font-size: 14px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .kartu .titik {
+    position: absolute; top: 12px; right: 12px;
+    width: 12px; height: 12px; border-radius: 50%;
+    background: #37c978;
+  }
+  .kartu.offline { background: #39424e; }
+  .kartu.offline .titik, .kartu.member-mati .titik, .kartu.menunggu .titik { background: #e5484d; }
+  .kartu.kosong { background: #3d4756; }
+  .kartu.jalan { background: #1f6fb4; }
+  .kartu.member, .kartu.member-mati { background: #c9a227; color: #1d1a10; }
+  .kartu.dikunci { background: #a87b2a; color: #fff7e6; }
+  .kartu.menunggu { background: #b23a3a; }
+  .kartu.habis { background: #8c4a4a; }
+  .kartu .ikon {
+    position: absolute; left: 50%; top: 58%;
+    transform: translate(-50%, -50%);
+    width: 54px; height: 40px;
+  }
+  @media (max-width: 900px) { #grid { grid-template-columns: repeat(3, 1fr); } }
+  @media (max-width: 600px) {
+    #grid { grid-template-columns: repeat(2, 1fr); }
+    .kartu { height: 120px; }
+  }
+</style>
+</head>
+<body>
+<main id="grid" aria-label="Status PC"></main>
+<script>
+"use strict";
+const grid = document.getElementById("grid");
+let data = null;        // status.json terakhir
+let diterimaPada = 0;   // waktu browser menerima data (ms)
+
+const IKON_MATI =
+  '<svg class="ikon" viewBox="0 0 54 40" aria-hidden="true">' +
+  '<rect x="4" y="3" width="46" height="30" rx="3" fill="none" stroke="#9aa7b5" stroke-width="2"/>' +
+  '<line x1="27" y1="33" x2="27" y2="38" stroke="#9aa7b5" stroke-width="2"/>' +
+  '<line x1="18" y1="38" x2="36" y2="38" stroke="#9aa7b5" stroke-width="2"/>' +
+  '<line x1="21" y1="11" x2="33" y2="25" stroke="#e5484d" stroke-width="3" stroke-linecap="round"/>' +
+  '<line x1="33" y1="11" x2="21" y2="25" stroke="#e5484d" stroke-width="3" stroke-linecap="round"/></svg>';
+
+function fmtSisa(detik) {
+  detik = Math.max(0, Math.floor(detik));
+  const j = Math.floor(detik / 3600);
+  const m = Math.floor((detik % 3600) / 60);
+  const d = detik % 60;
+  const p = (n) => String(n).padStart(2, "0");
+  return p(j) + ":" + p(m) + ":" + p(d);
+}
+
+function sisaSekarang(pc) {
+  if (pc.sisaDetik == null) return null;
+  if (pc.berhenti) return pc.sisaDetik; // jeda / member PC mati: waktu beku
+  // Hitung mundur lokal dari cap waktu Server supaya tetap jalan
+  // di antara kiriman status (STB -> GitHub tidak tiap detik).
+  const dasar = data && data.updatedAt ? data.updatedAt : diterimaPada;
+  const lewat = Math.max(0, (Date.now() - dasar) / 1000);
+  return Math.max(0, pc.sisaDetik - lewat);
+}
+
+function gambar() {
+  // ON/OFF dari Server: OFF = tidak ada kartu, status tidak ditampilkan.
+  if (!data || data.aktif === false || !Array.isArray(data.pcs)) {
+    grid.innerHTML = "";
+    return;
+  }
+  grid.innerHTML = data.pcs.map((pc) => {
+    const status = String(pc.status || "offline");
+    const sisa = sisaSekarang(pc);
+    const ikon = (status === "offline" || status === "member-mati") ? IKON_MATI : "";
+    const ket = pc.keterangan ? '<div class="ket"></div>' : "";
+    const sisaHtml = sisa != null ? '<div class="sisa">' + fmtSisa(sisa) + "</div>" : "";
+    return '<section class="kartu ' + status + '">' +
+      '<div class="pc"></div><span class="titik"></span>' + ket + sisaHtml + ikon +
+      "</section>";
+  }).join("");
+  // Teks diisi lewat textContent: nama member/paket tidak bisa menyuntik HTML.
+  const kartu = grid.children;
+  data.pcs.forEach((pc, i) => {
+    kartu[i].querySelector(".pc").textContent = pc.nama || ("PC-" + String(pc.nomor || i + 1).padStart(2, "0"));
+    const ket = kartu[i].querySelector(".ket");
+    if (ket) ket.textContent = pc.keterangan || "";
+  });
+}
+
+async function ambil() {
+  try {
+    const r = await fetch("status.json?t=" + Date.now(), { cache: "no-store" });
+    if (!r.ok) return;
+    data = await r.json();
+    diterimaPada = Date.now();
+    gambar();
+  } catch (e) { /* status terakhir tetap tampil, tidak mengarang baru */ }
+}
+
+ambil();
+setInterval(ambil, 5000);   // cek status baru tiap 5 detik
+setInterval(gambar, 1000);  // sisa waktu jalan tiap detik
+</script>
+</body>
+</html>
